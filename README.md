@@ -15,3 +15,9 @@ Test
 ```
 cargo run -- -c config.json
 ```
+
+`GET /api/streams` includes the RTSP source `state` for each stream:
+`connecting` while the session is being established, `connected` after playback
+starts, `failed` if the session ends with an error, and `disconnected` when it
+stops normally. This state does not indicate whether a WebRTC viewer is connected.
+Open `/streams.html` to view the states, refreshed every five seconds.

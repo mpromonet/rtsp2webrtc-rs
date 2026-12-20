@@ -8,8 +8,9 @@
 ** -------------------------------------------------------------------------*/
 
 use tokio::sync::broadcast;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use log::debug;
+use serde::Serialize;
 use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
 use webrtc::api::media_engine::MIME_TYPE_H264;
 use webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability;
@@ -21,12 +22,22 @@ pub struct DataFrame {
     pub data: Vec<u8>,
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RtspState {
+    Connecting,
+    Connected,
+    Disconnected,
+    Failed,
+}
+
 pub struct StreamsDef {
     pub name: String,
     pub url: url::Url,
     pub tx: broadcast::Sender<DataFrame>,
     pub rx: broadcast::Receiver<DataFrame>,
     pub track: Arc<TrackLocalStaticSample>,
+    pub state: Arc<Mutex<RtspState>>,
 }
 
 impl Clone for StreamsDef {
@@ -37,6 +48,7 @@ impl Clone for StreamsDef {
             tx: self.tx.clone(),
             rx: self.rx.resubscribe(),
             track: self.track.clone(),
+            state: self.state.clone(),
         }
     }
 }
@@ -54,7 +66,8 @@ impl StreamsDef {
             name.clone(),
         ));
 
-        let instance = Self { name, url, tx,  rx, track };
+        let state = Arc::new(Mutex::new(RtspState::Connecting));
+        let instance = Self { name, url, tx, rx, track, state };
         instance.start();
         instance
     }

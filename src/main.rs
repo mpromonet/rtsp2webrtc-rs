@@ -93,7 +93,7 @@ async fn main() {
     let app_context = appcontext::AppContext::new(api.clone(), streams_defs, opts.stunurl.clone());
     app_context.streams.values().for_each(|streamdef| {
         let stream = streamdef.lock().unwrap();
-        tokio::spawn(rtspclient::run(stream.url.clone(), opts.transport.clone(), stream.tx.clone()));
+        tokio::spawn(rtspclient::run(stream.url.clone(), opts.transport.clone(), stream.tx.clone(), stream.state.clone()));
     });
 
 
@@ -131,9 +131,11 @@ async fn streams(data: web::Data<appcontext::AppContext>) -> HttpResponse {
     let app_context = data.get_ref();
     let mut data = json!({});
     for (key, streamdef) in &app_context.streams {
+        let stream = streamdef.lock().unwrap();
         data[key] = json!({
-            "name": streamdef.lock().unwrap().name,
-            "url": streamdef.lock().unwrap().url.as_str(),
+            "name": stream.name,
+            "url": stream.url.as_str(),
+            "state": *stream.state.lock().unwrap(),
         });
     }
 
@@ -302,6 +304,35 @@ mod tests {
     use webrtc::rtp_transceiver::rtp_codec::RTPCodecType;
 
     #[actix_web::test]
+    async fn streams_reports_rtsp_connection_state() {
+        let stream = StreamsDef::new("test".to_owned(), url::Url::parse("rtsp://127.0.0.1:0/test").unwrap());
+        let state = stream.state.clone();
+        let url = stream.url.clone();
+        let tx = stream.tx.clone();
+        let streams_defs = HashMap::from([("test".to_owned(), Arc::new(Mutex::new(stream)))]);
+        let api = Arc::new(APIBuilder::new().build());
+        let context = AppContext::new(api, streams_defs, String::new());
+        let app = test::init_service(App::new().app_data(web::Data::new(context)).service(streams)).await;
+
+        let request = test::TestRequest::get().uri("/api/streams").to_request();
+        let body: serde_json::Value = test::call_and_read_body_json(&app, request).await;
+        assert_eq!(body["test"], json!({
+            "name": "test",
+            "url": "rtsp://127.0.0.1:0/test",
+            "state": "connecting",
+        }));
+
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            rtspclient::run(url, None, tx, state),
+        ).await.expect("RTSP connection attempt timed out");
+        assert!(result.is_err());
+        let request = test::TestRequest::get().uri("/api/streams").to_request();
+        let body: serde_json::Value = test::call_and_read_body_json(&app, request).await;
+        assert_eq!(body["test"]["state"], "failed");
+    }
+
+    #[actix_web::test]
     async fn whep_answer_contains_gathered_ice_candidates() {
         let mut media_engine = webrtc::api::media_engine::MediaEngine::default();
         media_engine.register_default_codecs().unwrap();
@@ -319,8 +350,8 @@ mod tests {
         let offer = client.create_offer(None).await.unwrap();
 
         let stream = StreamsDef::new("test".to_owned(), url::Url::parse("rtsp://localhost/test").unwrap());
-        let streams = HashMap::from([("test".to_owned(), Arc::new(Mutex::new(stream)))]);
-        let context = AppContext::new(api, streams, "stun:127.0.0.1:9".to_owned());
+        let streams_defs = HashMap::from([("test".to_owned(), Arc::new(Mutex::new(stream)))]);
+        let context = AppContext::new(api, streams_defs, "stun:127.0.0.1:9".to_owned());
         let connections = context.connections.clone();
         let app = test::init_service(App::new().app_data(web::Data::new(context)).service(whep_post)).await;
         let request = test::TestRequest::post()

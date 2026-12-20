@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>RTSP stream states</title>
+    <style>
+        body { font-family: sans-serif; margin: 2rem; }
+        table { border-collapse: collapse; }
+        th, td { border: 1px solid #ccc; padding: 0.5rem 1rem; text-align: left; }
+    </style>
+</head>
+<body>
+    <h1>RTSP stream states</h1>
+    <p><a href="/">Back to player</a></p>
+    <p id="message" role="status">Loading streams...</p>
+    <table>
+        <thead><tr><th>Stream</th><th>RTSP state</th></tr></thead>
+        <tbody id="streams"></tbody>
+    </table>
+    <script>
+        const message = document.getElementById("message");
+        const streams = document.getElementById("streams");
+
+        async function updateStreams() {
+            try {
+                const response = await fetch("/api/streams", { cache: "no-store" });
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}`);
+                }
+                const data = await response.json();
+                if (!data || typeof data !== "object" || Array.isArray(data)) {
+                    throw new Error("Invalid stream list");
+                }
+                const rows = Object.entries(data).map(([name, stream]) => {
+                    if (!stream || typeof stream.state !== "string") {
+                        throw new Error(`Missing RTSP state for ${name}`);
+                    }
+                    const row = document.createElement("tr");
+                    const nameCell = document.createElement("td");
+                    const stateCell = document.createElement("td");
+                    nameCell.textContent = name;
+                    stateCell.textContent = stream.state;
+                    row.append(nameCell, stateCell);
+                    return row;
+                });
+                streams.replaceChildren(...rows);
+                message.textContent = rows.length ? "" : "No streams configured.";
+            } catch (error) {
+                streams.replaceChildren();
+                message.textContent = `Unable to load stream states: ${error.message}`;
+            } finally {
+                setTimeout(updateStreams, 5000);
+            }
+        }
+
+        updateStreams();
+    </script>
+</body>
+</html>

@@ -11,15 +11,22 @@ use retina::client::{SessionGroup, SetupOptions, Transport};
 use retina::codec::{CodecItem, FrameFormat, VideoFrame, VideoParameters};
 use anyhow::{anyhow, Error};
 use log::{debug, error, info};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 use futures::StreamExt;
 use serde_json::json;
-use crate::streamdef::DataFrame;
+use crate::streamdef::{DataFrame, RtspState};
 
-pub async fn run(url: url::Url, transport: Option<String>, tx: broadcast::Sender<DataFrame>) -> Result<(), Error> {
+pub async fn run(url: url::Url, transport: Option<String>, tx: broadcast::Sender<DataFrame>, state: Arc<Mutex<RtspState>>) -> Result<(), Error> {
     let session_group = Arc::new(SessionGroup::default());
-    let r = run_inner(url, transport, session_group.clone(), tx).await;
+    let r = run_inner(url, transport, session_group.clone(), tx, state.clone()).await;
+    *state.lock().unwrap() = match &r {
+        Ok(()) => RtspState::Disconnected,
+        Err(e) => {
+            error!("RTSP client failed: {:#}", e);
+            RtspState::Failed
+        },
+    };
     if let Err(e) = session_group.await_teardown().await {
         error!("TEARDOWN failed: {}", e);
     }
@@ -58,7 +65,7 @@ fn process_video_frame(m: VideoFrame, video_params: VideoParameters, tx: broadca
     }                        
 }
 
-async fn run_inner(url: url::Url, transport: Option<String>, session_group: Arc<SessionGroup>, tx: broadcast::Sender<DataFrame>) -> Result<(), Error> {
+async fn run_inner(url: url::Url, transport: Option<String>, session_group: Arc<SessionGroup>, tx: broadcast::Sender<DataFrame>, state: Arc<Mutex<RtspState>>) -> Result<(), Error> {
     let stop = tokio::signal::ctrl_c();
 
     let mut session = retina::client::Session::describe(
@@ -76,7 +83,7 @@ async fn run_inner(url: url::Url, transport: Option<String>, session_group: Arc<
         .ok_or_else(|| anyhow!("couldn't find video stream"))?;
 
     let transport_value = match transport {
-        Some(t) => t.parse::<Transport>().unwrap(),
+        Some(t) => t.parse::<Transport>().map_err(|e| anyhow!("invalid RTSP transport {t:?}: {e}"))?,
         None => Transport::default(), 
     };    
     let options = SetupOptions::frame_format(SetupOptions::default(), FrameFormat::SIMPLE);
@@ -87,8 +94,8 @@ async fn run_inner(url: url::Url, transport: Option<String>, session_group: Arc<
 
     let video_params = match session.streams()[video_stream].parameters() {
         Some(retina::codec::ParametersRef::Video(v)) => v.clone(),
-        Some(_) => unreachable!(),
-        None => unreachable!(),
+        Some(_) => return Err(anyhow!("RTSP video stream has non-video parameters")),
+        None => return Err(anyhow!("RTSP video stream has no parameters")),
     };
     info!("video_params:{:?}", video_params);
 
@@ -97,6 +104,7 @@ async fn run_inner(url: url::Url, transport: Option<String>, session_group: Arc<
         .await?
         .demuxed()?;
 
+    *state.lock().unwrap() = RtspState::Connected;
     
     tokio::pin!(stop);
     loop {
