@@ -223,8 +223,10 @@ async fn whep_post(query: web::Query<WhepPostQuery>, bytes: web::Bytes, data: we
     let offer = RTCSessionDescription::offer(sdp).unwrap();
     downstream_conn.set_remote_description(offer).await.unwrap();
     let answer = downstream_conn.create_answer(None).await.unwrap();
-    downstream_conn.set_local_description(answer.clone()).await.unwrap();
-    downstream_conn.gathering_complete_promise().await.recv().await;
+    let mut gathering_complete = downstream_conn.gathering_complete_promise().await;
+    downstream_conn.set_local_description(answer).await.unwrap();
+    gathering_complete.recv().await;
+    let answer = downstream_conn.local_description().await.unwrap();
 
     tokio::spawn(async move {
         let (ice_conn_state_tx, ice_conn_state_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -289,5 +291,51 @@ async fn whep_delete(query: web::Query<WhepDeleteQuery>, data: web::Data<AppCont
         HttpResponse::Ok().json("Connection removed")
     } else {
         HttpResponse::NotFound().json("Connection not found")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use actix_web::test;
+    use webrtc::api::setting_engine::SettingEngine;
+    use webrtc::rtp_transceiver::rtp_codec::RTPCodecType;
+
+    #[actix_web::test]
+    async fn whep_answer_contains_gathered_ice_candidates() {
+        let mut media_engine = webrtc::api::media_engine::MediaEngine::default();
+        media_engine.register_default_codecs().unwrap();
+        let mut settings = SettingEngine::default();
+        settings.set_include_loopback_candidate(true);
+        let api = Arc::new(
+            APIBuilder::new()
+                .with_media_engine(media_engine)
+                .with_setting_engine(settings)
+                .build(),
+        );
+
+        let client = api.new_peer_connection(RTCConfiguration::default()).await.unwrap();
+        client.add_transceiver_from_kind(RTPCodecType::Video, None).await.unwrap();
+        let offer = client.create_offer(None).await.unwrap();
+
+        let stream = StreamsDef::new("test".to_owned(), url::Url::parse("rtsp://localhost/test").unwrap());
+        let streams = HashMap::from([("test".to_owned(), Arc::new(Mutex::new(stream)))]);
+        let context = AppContext::new(api, streams, "stun:127.0.0.1:9".to_owned());
+        let connections = context.connections.clone();
+        let app = test::init_service(App::new().app_data(web::Data::new(context)).service(whep_post)).await;
+        let request = test::TestRequest::post()
+            .uri("/api/whep?stream_name=test")
+            .set_payload(offer.sdp)
+            .to_request();
+        let response = test::call_service(&app, request).await;
+        assert!(response.status().is_success());
+        let body = test::read_body(response).await;
+        let sdp = std::str::from_utf8(&body).unwrap();
+        assert!(sdp.contains("a=candidate:"), "answer contains no ICE candidates: {sdp}");
+        assert!(sdp.contains("a=end-of-candidates"), "answer is missing end-of-candidates: {sdp}");
+
+        let server = connections.lock().unwrap().values().next().unwrap().clone();
+        server.close().await.unwrap();
+        client.close().await.unwrap();
     }
 }
