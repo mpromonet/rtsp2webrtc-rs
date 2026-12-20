@@ -33,6 +33,17 @@
             background-color: #4CAF50;
             color: black;
         }
+        .state-light {
+            display: inline-block;
+            width: 0.65rem;
+            height: 0.65rem;
+            margin-right: 0.4rem;
+            border: 1px solid white;
+            border-radius: 50%;
+            background-color: orange;
+        }
+        .state-light.connected { background-color: green; }
+        .state-light.failed { background-color: red; }
         #content {
             height: 100%;
             flex: auto;
@@ -59,7 +70,6 @@
     <footer>
         <a href="https://github.com/mpromonet/rtsp2webrtc-rs">rtsp2webrtc-rs</a>
         <div id="version"></div>
-        <a href="/streams.html">Stream states</a>
     </footer>
     <script>
         fetch("/api/version").then(r => r.json()).then(r => version.innerText = r);
@@ -83,27 +93,67 @@
 	    }
     }
 
-    fetch("/api/streams")
-        .then(r => r.json())
-        .then(r => {
-            const streamList = Object.keys(r);
-            streamList.forEach(stream => {
-                const option = document.createElement("a");
-                option.src = stream;
-                option.text = stream;
-                option.onclick = function () { 
-                    if (this.className !== "active") {
-                        selectStream(stream);
-                    }
-                }
-                menu.appendChild(option);
-            });
+    let menuInitialized = false;
 
-            if (streamList.length > 0) {
-                const random = streamList.sort(() => .5 - Math.random());
-                selectStream(random[0]);
+    function setStreamState(option, state) {
+        const light = option.querySelector(".state-light");
+        light.className = "state-light";
+        if (state === "connected" || state === "failed") {
+            light.classList.add(state);
+        }
+        option.title = `RTSP state: ${state}`;
+        option.setAttribute("aria-label", `${option.src}: RTSP state ${state}`);
+    }
+
+    async function refreshStreamStates() {
+        try {
+            const response = await fetch("/api/streams", { cache: "no-store" });
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`);
             }
-        });        
+            const data = await response.json();
+            if (!data || typeof data !== "object" || Array.isArray(data)) {
+                throw new Error("Invalid stream list");
+            }
+            const streamList = Object.keys(data);
+            if (!menuInitialized) {
+                streamList.forEach(stream => {
+                    const option = document.createElement("a");
+                    option.src = stream;
+                    option.text = stream;
+                    const light = document.createElement("span");
+                    light.className = "state-light";
+                    light.setAttribute("aria-hidden", "true");
+                    option.prepend(light);
+                    option.onclick = function () {
+                        if (this.className !== "active") {
+                            selectStream(stream);
+                        }
+                    }
+                    menu.appendChild(option);
+                });
+
+                if (streamList.length > 0) {
+                    const random = streamList.sort(() => .5 - Math.random());
+                    selectStream(random[0]);
+                }
+                menuInitialized = true;
+            }
+            for (const option of menu.getElementsByTagName("a")) {
+                const state = data[option.src]?.state;
+                setStreamState(option, typeof state === "string" ? state : "unavailable");
+            }
+        } catch (error) {
+            console.error("Unable to load RTSP states:", error);
+            for (const option of menu.getElementsByTagName("a")) {
+                setStreamState(option, "unavailable");
+            }
+        } finally {
+            setTimeout(refreshStreamStates, 5000);
+        }
+    }
+
+    refreshStreamStates();
     </script>
 </body>
 </html>
